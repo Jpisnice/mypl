@@ -46,6 +46,68 @@ export const seasonMeta = query({
   },
 });
 
+const teamLite = v.object({
+  canonicalId: v.string(),
+  name: v.string(),
+  shortName: v.optional(v.string()),
+  abbr: v.optional(v.string()),
+  slug: v.string(),
+  primaryColor: v.optional(v.string()),
+  secondaryColor: v.optional(v.string()),
+});
+
+const cricbuzzInningsScoreLite = v.object({
+  runs: v.number(),
+  wickets: v.number(),
+  oversDisplay: v.string(),
+  state: v.optional(v.string()),
+  inningsId: v.optional(v.number()),
+  battingTeamShortName: v.optional(v.string()),
+});
+
+async function teamLiteByCanonicalId(ctx: QueryCtx, canonicalId: string) {
+  const t = await ctx.db
+    .query("teams")
+    .withIndex("by_canonicalId", (q) => q.eq("canonicalId", canonicalId))
+    .unique();
+  if (!t) return null;
+  return {
+    canonicalId: t.canonicalId,
+    name: t.name,
+    shortName: t.shortName,
+    abbr: t.abbr,
+    slug: t.slug,
+    primaryColor: t.primaryColor,
+    secondaryColor: t.secondaryColor,
+  };
+}
+
+function readProjectionInningsScores(
+  payload: unknown,
+): Array<{ runs: number; wickets: number; oversDisplay: string; state?: string; inningsId?: number; battingTeamShortName?: string }> {
+  if (!payload || typeof payload !== "object") return [];
+  const mini = (payload as { cricbuzzMini?: unknown }).cricbuzzMini;
+  if (!mini || typeof mini !== "object") return [];
+  const arr = (mini as { inningsScores?: unknown }).inningsScores;
+  if (!Array.isArray(arr)) return [];
+  const out: Array<{ runs: number; wickets: number; oversDisplay: string; state?: string; inningsId?: number; battingTeamShortName?: string }> = [];
+  for (const raw of arr) {
+    if (!raw || typeof raw !== "object") continue;
+    const r = raw as Record<string, unknown>;
+    if (typeof r.runs !== "number" || typeof r.wickets !== "number") continue;
+    out.push({
+      runs: r.runs,
+      wickets: r.wickets,
+      oversDisplay: typeof r.oversDisplay === "string" ? r.oversDisplay : "",
+      state: typeof r.state === "string" ? r.state : undefined,
+      inningsId: typeof r.inningsId === "number" ? r.inningsId : undefined,
+      battingTeamShortName:
+        typeof r.battingTeamShortName === "string" ? r.battingTeamShortName : undefined,
+    });
+  }
+  return out;
+}
+
 export const listLiveMatches = query({
   args: {},
   returns: v.array(
@@ -53,7 +115,12 @@ export const listLiveMatches = query({
       canonicalId: v.string(),
       title: v.string(),
       status: v.string(),
+      scheduledStartAt: v.number(),
       scoreline: v.optional(v.string()),
+      statusText: v.optional(v.string()),
+      home: v.union(v.null(), teamLite),
+      away: v.union(v.null(), teamLite),
+      inningsScores: v.array(cricbuzzInningsScoreLite),
     }),
   ),
   handler: async (ctx) => {
@@ -66,41 +133,74 @@ export const listLiveMatches = query({
       ["live", "toss", "innings_break"].includes(m.status),
     );
 
-    const out: Array<{ canonicalId: string; title: string; status: string; scoreline?: string }> = [];
+    const out: Array<{
+      canonicalId: string;
+      title: string;
+      status: string;
+      scheduledStartAt: number;
+      scoreline?: string;
+      statusText?: string;
+      home: { canonicalId: string; name: string; shortName?: string; abbr?: string; slug: string; primaryColor?: string; secondaryColor?: string } | null;
+      away: { canonicalId: string; name: string; shortName?: string; abbr?: string; slug: string; primaryColor?: string; secondaryColor?: string } | null;
+      inningsScores: Array<{ runs: number; wickets: number; oversDisplay: string; state?: string; inningsId?: number; battingTeamShortName?: string }>;
+    }> = [];
     for (const m of matches) {
       const proj = await ctx.db
         .query("liveMatchProjections")
         .withIndex("by_matchId", (q) => q.eq("matchId", m.canonicalId))
         .unique();
       let scoreline: string | undefined;
+      let statusText: string | undefined;
       if (proj?.payload && typeof proj.payload === "object") {
         const p = proj.payload as Record<string, unknown>;
         scoreline = typeof p.scoreline === "string" ? p.scoreline : undefined;
+        statusText = typeof p.statusText === "string" ? p.statusText : undefined;
       }
       out.push({
         canonicalId: m.canonicalId,
         title: m.displayTitle ?? m.canonicalId,
         status: m.status,
+        scheduledStartAt: m.scheduledStartAt,
         scoreline,
+        statusText,
+        home: await teamLiteByCanonicalId(ctx, m.homeTeamId),
+        away: await teamLiteByCanonicalId(ctx, m.awayTeamId),
+        inningsScores: readProjectionInningsScores(proj?.payload),
       });
     }
     return out;
   },
 });
 
+const fixtureRowValidator = v.object({
+  canonicalId: v.string(),
+  title: v.string(),
+  status: v.string(),
+  scheduledStartAt: v.number(),
+  home: v.union(v.null(), teamLite),
+  away: v.union(v.null(), teamLite),
+});
+
+async function enrichFixtureRow(
+  ctx: QueryCtx,
+  m: { canonicalId: string; displayTitle?: string; status: string; scheduledStartAt: number; homeTeamId: string; awayTeamId: string },
+) {
+  return {
+    canonicalId: m.canonicalId,
+    title: m.displayTitle ?? m.canonicalId,
+    status: m.status,
+    scheduledStartAt: m.scheduledStartAt,
+    home: await teamLiteByCanonicalId(ctx, m.homeTeamId),
+    away: await teamLiteByCanonicalId(ctx, m.awayTeamId),
+  };
+}
+
 export const listFixturesForDay = query({
   args: {
     seasonYear: v.number(),
     dayStartMs: v.number(),
   },
-  returns: v.array(
-    v.object({
-      canonicalId: v.string(),
-      title: v.string(),
-      status: v.string(),
-      scheduledStartAt: v.number(),
-    }),
-  ),
+  returns: v.array(fixtureRowValidator),
   handler: async (ctx, args) => {
     const season = await seasonByYear(ctx, args.seasonYear);
     if (!season) return [];
@@ -109,28 +209,18 @@ export const listFixturesForDay = query({
       .query("matches")
       .withIndex("by_season", (q) => q.eq("seasonId", season._id))
       .collect();
-    return all
+    const filtered = all
       .filter((m) => m.scheduledStartAt >= args.dayStartMs && m.scheduledStartAt < end)
-      .sort((a, b) => a.scheduledStartAt - b.scheduledStartAt)
-      .map((m) => ({
-        canonicalId: m.canonicalId,
-        title: m.displayTitle ?? m.canonicalId,
-        status: m.status,
-        scheduledStartAt: m.scheduledStartAt,
-      }));
+      .sort((a, b) => a.scheduledStartAt - b.scheduledStartAt);
+    const out = [];
+    for (const m of filtered) out.push(await enrichFixtureRow(ctx, m));
+    return out;
   },
 });
 
 export const listSeasonMatches = query({
   args: { seasonYear: v.number() },
-  returns: v.array(
-    v.object({
-      canonicalId: v.string(),
-      title: v.string(),
-      status: v.string(),
-      scheduledStartAt: v.number(),
-    }),
-  ),
+  returns: v.array(fixtureRowValidator),
   handler: async (ctx, args) => {
     const season = await seasonByYear(ctx, args.seasonYear);
     if (!season) return [];
@@ -138,14 +228,10 @@ export const listSeasonMatches = query({
       .query("matches")
       .withIndex("by_season", (q) => q.eq("seasonId", season._id))
       .collect();
-    return all
-      .sort((a, b) => a.scheduledStartAt - b.scheduledStartAt)
-      .map((m) => ({
-        canonicalId: m.canonicalId,
-        title: m.displayTitle ?? m.canonicalId,
-        status: m.status,
-        scheduledStartAt: m.scheduledStartAt,
-      }));
+    const sorted = all.sort((a, b) => a.scheduledStartAt - b.scheduledStartAt);
+    const out = [];
+    for (const m of sorted) out.push(await enrichFixtureRow(ctx, m));
+    return out;
   },
 });
 
@@ -381,12 +467,19 @@ export const listStandings = query({
     v.object({
       teamId: v.string(),
       teamName: v.string(),
+      teamSlug: v.optional(v.string()),
+      teamShortName: v.optional(v.string()),
+      teamAbbr: v.optional(v.string()),
+      primaryColor: v.optional(v.string()),
+      secondaryColor: v.optional(v.string()),
       position: v.number(),
       played: v.number(),
       won: v.number(),
       lost: v.number(),
+      noResult: v.number(),
       points: v.number(),
       netRunRate: v.number(),
+      qualifiedStatus: v.optional(v.string()),
     }),
   ),
   handler: async (ctx, args) => {
@@ -405,26 +498,23 @@ export const listStandings = query({
       enriched.push({
         teamId: r.teamId,
         teamName: team?.name ?? r.teamId,
+        teamSlug: team?.slug,
+        teamShortName: team?.shortName,
+        teamAbbr: team?.abbr,
+        primaryColor: team?.primaryColor,
+        secondaryColor: team?.secondaryColor,
         position: r.position,
         played: r.played,
         won: r.won,
         lost: r.lost,
+        noResult: r.noResult,
         points: r.points,
         netRunRate: r.netRunRate,
+        qualifiedStatus: r.qualifiedStatus,
       });
     }
     return enriched;
   },
-});
-
-const teamLiteValidator = v.object({
-  canonicalId: v.string(),
-  name: v.string(),
-  shortName: v.optional(v.string()),
-  abbr: v.optional(v.string()),
-  slug: v.string(),
-  primaryColor: v.optional(v.string()),
-  secondaryColor: v.optional(v.string()),
 });
 
 /** Both teams for a match, enriched with colors/abbreviations for UI rendering. */
@@ -433,8 +523,8 @@ export const getMatchTeams = query({
   returns: v.union(
     v.null(),
     v.object({
-      home: v.union(v.null(), teamLiteValidator),
-      away: v.union(v.null(), teamLiteValidator),
+      home: v.union(v.null(), teamLite),
+      away: v.union(v.null(), teamLite),
     }),
   ),
   handler: async (ctx, args) => {
@@ -443,25 +533,9 @@ export const getMatchTeams = query({
       .withIndex("by_canonicalId", (q) => q.eq("canonicalId", args.canonicalId))
       .unique();
     if (!m) return null;
-    const fetchTeam = async (teamCanonicalId: string) => {
-      const t = await ctx.db
-        .query("teams")
-        .withIndex("by_canonicalId", (q) => q.eq("canonicalId", teamCanonicalId))
-        .unique();
-      if (!t) return null;
-      return {
-        canonicalId: t.canonicalId,
-        name: t.name,
-        shortName: t.shortName,
-        abbr: t.abbr,
-        slug: t.slug,
-        primaryColor: t.primaryColor,
-        secondaryColor: t.secondaryColor,
-      };
-    };
     return {
-      home: await fetchTeam(m.homeTeamId),
-      away: await fetchTeam(m.awayTeamId),
+      home: await teamLiteByCanonicalId(ctx, m.homeTeamId),
+      away: await teamLiteByCanonicalId(ctx, m.awayTeamId),
     };
   },
 });
@@ -532,5 +606,92 @@ export const getPlayerBySlug = query({
       .query("players")
       .withIndex("by_slug", (q) => q.eq("slug", args.slug))
       .unique();
+  },
+});
+
+/** Standings row for a single team in a season — used on team page. */
+export const getTeamStandingForSeason = query({
+  args: { teamCanonicalId: v.string(), seasonYear: v.number() },
+  returns: v.union(
+    v.null(),
+    v.object({
+      position: v.number(),
+      played: v.number(),
+      won: v.number(),
+      lost: v.number(),
+      noResult: v.number(),
+      points: v.number(),
+      netRunRate: v.number(),
+      qualifiedStatus: v.optional(v.string()),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const season = await seasonByYear(ctx, args.seasonYear);
+    if (!season) return null;
+    const row = await ctx.db
+      .query("standingsRows")
+      .withIndex("by_season_team", (q) =>
+        q.eq("seasonId", season._id).eq("teamId", args.teamCanonicalId),
+      )
+      .unique();
+    if (!row) return null;
+    return {
+      position: row.position,
+      played: row.played,
+      won: row.won,
+      lost: row.lost,
+      noResult: row.noResult,
+      points: row.points,
+      netRunRate: row.netRunRate,
+      qualifiedStatus: row.qualifiedStatus,
+    };
+  },
+});
+
+/** Active squad for a team in a season — used on team page. */
+export const listTeamSquad = query({
+  args: { teamCanonicalId: v.string(), seasonYear: v.number() },
+  returns: v.array(
+    v.object({
+      canonicalId: v.string(),
+      fullName: v.string(),
+      displayName: v.optional(v.string()),
+      slug: v.string(),
+      primaryRole: v.optional(v.string()),
+      isOverseas: v.optional(v.boolean()),
+      profileImageUrl: v.optional(v.string()),
+      shirtNumber: v.optional(v.number()),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const season = await seasonByYear(ctx, args.seasonYear);
+    if (!season) return [];
+    const memberships = await ctx.db
+      .query("squadMemberships")
+      .withIndex("by_team_season", (q) =>
+        q.eq("teamId", args.teamCanonicalId).eq("seasonId", season._id),
+      )
+      .collect();
+    const out = [];
+    for (const m of memberships) {
+      const p = await ctx.db
+        .query("players")
+        .withIndex("by_canonicalId", (q) => q.eq("canonicalId", m.playerId))
+        .unique();
+      if (!p) continue;
+      out.push({
+        canonicalId: p.canonicalId,
+        fullName: p.fullName,
+        displayName: p.displayName,
+        slug: p.slug,
+        primaryRole: p.primaryRole,
+        isOverseas: p.isOverseas,
+        profileImageUrl: p.profileImageUrl,
+        shirtNumber: m.shirtNumber,
+      });
+    }
+    return out.sort((a, b) =>
+      (a.displayName ?? a.fullName).localeCompare(b.displayName ?? b.fullName),
+    );
   },
 });

@@ -8,22 +8,20 @@ import {
   useLiveMatchEvents,
 } from "~/hooks/useLiveMatchEvents";
 import { FavoriteToggle } from "~/components/FavoriteToggle";
+import { PlayerAvatar, StatusPill, TeamCrest } from "~/components/team-ui";
+import {
+  type TeamLite,
+  formatMatchStartIST,
+  oversDisplayFromBalls,
+  teamAbbr,
+  teamColors,
+} from "~/lib/team";
 
 export const Route = createFileRoute("/matches/$canonicalId")({
   component: MatchPage,
 });
 
 /* ───────────────────────────── types ───────────────────────────── */
-
-type TeamLite = {
-  canonicalId: string;
-  name: string;
-  shortName?: string;
-  abbr?: string;
-  slug: string;
-  primaryColor?: string;
-  secondaryColor?: string;
-};
 
 type PlayerLite = {
   canonicalId: string;
@@ -92,26 +90,6 @@ type InningsDoc = {
 
 /* ───────────────────────── helpers / styling ───────────────────── */
 
-const TEAM_FALLBACK = "#1e293b";
-
-function teamAbbr(t?: TeamLite | null) {
-  if (!t) return "—";
-  return t.abbr || t.shortName?.slice(0, 3).toUpperCase() || t.name.slice(0, 3).toUpperCase();
-}
-
-function teamColors(t?: TeamLite | null) {
-  return {
-    primary: t?.primaryColor || TEAM_FALLBACK,
-    secondary: t?.secondaryColor || "#ffffff",
-  };
-}
-
-function oversDisplayFromBalls(legalBalls: number) {
-  const overs = Math.floor(legalBalls / 6);
-  const balls = legalBalls % 6;
-  return `${overs}.${balls}`;
-}
-
 /**
  * Per-ball runs delivered. The ingested `totalRuns` field is actually the
  * cumulative team total at that ball (IPLT20 feed quirk), so compute the real
@@ -146,19 +124,6 @@ function ballGlyph(b: BallEventDoc | null | undefined) {
   if (b.noBalls > 0) return "nb";
   if (b.byes > 0 || b.legByes > 0) return `${perBallRuns(b)}${b.legByes > 0 ? "lb" : "b"}`;
   return String(perBallRuns(b));
-}
-
-function statusPill(status: string) {
-  const s = status.toLowerCase();
-  if (s === "live") return { label: "LIVE", cls: "bg-rose-600 text-white live-halo" };
-  if (s === "toss") return { label: "TOSS", cls: "bg-amber-500 text-slate-950" };
-  if (s === "innings_break")
-    return { label: "INNINGS BREAK", cls: "bg-indigo-600 text-white" };
-  if (s === "completed") return { label: "RESULT", cls: "bg-emerald-600 text-white" };
-  if (s === "scheduled") return { label: "UPCOMING", cls: "bg-slate-700 text-slate-100" };
-  if (s === "delayed") return { label: "DELAYED", cls: "bg-orange-600 text-white" };
-  if (s === "abandoned") return { label: "ABANDONED", cls: "bg-slate-600 text-white" };
-  return { label: status.toUpperCase(), cls: "bg-slate-700 text-white" };
 }
 
 /** Animate a value when it changes (for run/wicket pulses). */
@@ -200,7 +165,9 @@ function MatchPage() {
   const liveEvents = useLiveMatchEvents(canonicalId, 60);
 
   const [tab, setTab] = useState<"summary" | "scorecard" | "commentary" | "events">("summary");
-  const [innings, setInnings] = useState(1);
+  // Track only an explicit user override so the default keeps tracking the
+  // currently active innings as the projection updates.
+  const [inningsOverride, setInningsOverride] = useState<number | null>(null);
 
   const paginated = usePaginatedQuery(
     api.queries.listCommentary,
@@ -225,6 +192,7 @@ function MatchPage() {
   const home = teams?.home ?? null;
   const away = teams?.away ?? null;
   const payload = (projection?.payload ?? null) as ProjectionPayload | null;
+  const innings = inningsOverride ?? detectCurrentInnings(payload);
 
   return (
     <div className="space-y-6">
@@ -280,7 +248,7 @@ function MatchPage() {
         <ScorecardTab
           matchId={match.canonicalId}
           innings={innings}
-          onInningsChange={setInnings}
+          onInningsChange={setInningsOverride}
           home={home}
           away={away}
         />
@@ -315,7 +283,6 @@ function MatchHero({
 }) {
   const homeC = teamColors(home);
   const awayC = teamColors(away);
-  const pill = statusPill(match.status);
   const innings = projection?.cricbuzzMini?.inningsScores ?? [];
 
   // Try to map innings to home/away by short name match.
@@ -351,14 +318,7 @@ function MatchHero({
       {/* Top row: status + favorite */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold uppercase tracking-[0.2em] ${pill.cls}`}
-          >
-            {match.status === "live" && (
-              <span className="h-2 w-2 rounded-full bg-white" />
-            )}
-            {pill.label}
-          </span>
+          <StatusPill status={match.status} />
           {projection?.statusText && projection.statusText !== "—" && (
             <span className="text-xs uppercase tracking-wider text-slate-300/80">
               {projection.statusText}
@@ -373,15 +333,7 @@ function MatchHero({
         {match.displayTitle ?? "Match"}
       </h1>
       <p className="mt-1 text-xs uppercase tracking-[0.18em] text-slate-400">
-        {new Date(match.scheduledStartAt).toLocaleString("en-IN", {
-          timeZone: "Asia/Kolkata",
-          weekday: "short",
-          day: "numeric",
-          month: "short",
-          hour: "2-digit",
-          minute: "2-digit",
-        })}{" "}
-        IST
+        {formatMatchStartIST(match.scheduledStartAt)}
       </p>
 
       {/* Versus block */}
@@ -470,41 +422,6 @@ function TeamColumn({
           Yet to bat
         </div>
       )}
-    </div>
-  );
-}
-
-/** Distinctive colored crest using team primaryColor + initials. */
-function TeamCrest({ team, size = 56 }: { team: TeamLite | null; size?: number }) {
-  const colors = teamColors(team);
-  const abbr = teamAbbr(team);
-  const dim = `${size}px`;
-  return (
-    <div
-      className="crest-ring grid place-items-center rounded-2xl p-[2px]"
-      style={
-        {
-          width: dim,
-          height: dim,
-          ["--team-c1" as string]: colors.primary,
-          ["--team-c2" as string]: colors.secondary,
-        } as React.CSSProperties
-      }
-    >
-      <div
-        className="grid h-full w-full place-items-center rounded-[14px]"
-        style={{
-          background: `radial-gradient(circle at 30% 25%, ${colors.primary}, color-mix(in srgb, ${colors.primary} 60%, #000))`,
-          boxShadow: `inset 0 0 12px rgba(0,0,0,0.45), 0 6px 18px ${colors.primary}33`,
-        }}
-      >
-        <span
-          className="font-display text-lg leading-none tracking-wider text-white"
-          style={{ textShadow: "0 1px 2px rgba(0,0,0,0.6)" }}
-        >
-          {abbr}
-        </span>
-      </div>
     </div>
   );
 }
@@ -1226,37 +1143,6 @@ function PlayerRow({
         {tag}
       </span>
     </Link>
-  );
-}
-
-function PlayerAvatar({ player, size = 40 }: { player: PlayerLite | null; size?: number }) {
-  const dim = `${size}px`;
-  if (player?.profileImageUrl) {
-    return (
-      <img
-        src={player.profileImageUrl}
-        alt={player.fullName}
-        loading="lazy"
-        className="rounded-full border-2 border-slate-700 object-cover"
-        style={{ width: dim, height: dim }}
-      />
-    );
-  }
-  const initials =
-    player?.fullName
-      ?.split(" ")
-      .map((s) => s[0])
-      .filter(Boolean)
-      .slice(0, 2)
-      .join("")
-      .toUpperCase() ?? "?";
-  return (
-    <div
-      className="grid place-items-center rounded-full border-2 border-slate-700 bg-gradient-to-br from-slate-700 to-slate-900 font-display text-white"
-      style={{ width: dim, height: dim, fontSize: size * 0.42 }}
-    >
-      {initials}
-    </div>
   );
 }
 

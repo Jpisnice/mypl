@@ -19,7 +19,7 @@ export function HeaderAuth() {
 
   if (!mounted || isLoading) {
     return (
-      <div className="h-7 w-24 animate-pulse rounded bg-slate-800" aria-hidden />
+      <div className="h-7 w-24 animate-pulse rounded-lg bg-slate-800" aria-hidden />
     );
   }
 
@@ -28,7 +28,7 @@ export function HeaderAuth() {
       <Link
         to="/auth/signin"
         search={{ redirect: undefined }}
-        className="rounded bg-slate-800 px-3 py-1 hover:bg-slate-700"
+        className="rounded-lg bg-amber-500/15 px-3 py-1.5 text-[12px] font-semibold uppercase tracking-widest text-amber-200 ring-1 ring-amber-500/30 hover:bg-amber-500/25"
       >
         Sign in
       </Link>
@@ -39,13 +39,16 @@ export function HeaderAuth() {
 
   return (
     <div className="flex items-center gap-2">
-      <span className="hidden text-slate-300 sm:inline" title={me?.email ?? undefined}>
+      <span
+        className="hidden max-w-[12ch] truncate text-[12px] font-semibold uppercase tracking-widest text-slate-300 sm:inline"
+        title={me?.email ?? undefined}
+      >
         {label}
       </span>
       <button
         type="button"
         onClick={() => void signOut()}
-        className="rounded bg-slate-800 px-3 py-1 text-slate-200 hover:bg-slate-700"
+        className="rounded-lg border border-slate-700 bg-slate-900/60 px-3 py-1.5 text-[12px] font-semibold uppercase tracking-widest text-slate-300 transition hover:border-rose-500/40 hover:text-rose-200"
       >
         Sign out
       </button>
